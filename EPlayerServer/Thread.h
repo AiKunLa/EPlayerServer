@@ -67,7 +67,7 @@ public:
 			return -3;
 		}
 
-		// 创建进程
+		// 创建
 		ret = pthread_create(&m_thread, &attr, &CThread::ThreadEntry, this);
 		if (ret != 0) {
 			pthread_attr_destroy(&attr);
