@@ -13,12 +13,22 @@
 
 #include "CFunction.h"
 
+// ==========================================
+// 定义进程管理模块的调试输出宏
+// ==========================================
+#include <stdio.h>
+#include <unistd.h>
+#define PROC_LOG(fmt, ...) \
+    printf("[进程管理] %s(%d):<%s> [PID:%d] " fmt "\n", \
+           __FILE__, __LINE__, __FUNCTION__, getpid(), ##__VA_ARGS__)
+
 // CProcess 是进程对象、 管理进程的生命周期，并持有CFunctionBase指针，CFunctionBase则是进程回调函数接口，继承了这个类的派生类会实现进程回调函数，
 class CProcess {
 public:
     CProcess() {
         m_func = NULL;
         memset(pipes, 0, sizeof(pipes));
+        PROC_LOG("CProcess 对象已创建。");
     }
 
     ~CProcess() {
@@ -26,37 +36,56 @@ public:
             delete m_func;
             m_func = NULL;
         }
+        PROC_LOG("CProcess 对象已析构，已清理资源。");
     }
 
     // 执行函数和参数的绑定
     template<typename _FUNCTION_, typename... _ARGS_>
     int SetEntryFunction(_FUNCTION_ func, _ARGS_... args) {
         m_func = new CFunction<_FUNCTION_, _ARGS_...>(func, args...);
+        PROC_LOG("成功设置子进程的入口函数。");
         return 0;
     }
 
     // 创建进程
     int CreateSubProcess() {
-        if (m_func == NULL) return -1;
-        int ret = socketpair(AF_LOCAL, SOCK_STREAM, 0, pipes);
-        if (ret == -1) return -2;
+        if (m_func == NULL) {
+            PROC_LOG("错误：未设置入口函数，无法创建子进程！");
+            return -1;
+        }
 
-        pid_t pid = fork(); // 在父进程中返回子进程id，子进程中返回0，返回-1代表错误
-        if (pid == -1) return -2;
+        int ret = socketpair(AF_LOCAL, SOCK_STREAM, 0, pipes);
+        if (ret == -1) {
+            PROC_LOG("错误：socketpair 创建失败，errno: %d", errno);
+            return -2;
+        }
+        PROC_LOG("socketpair 创建成功，pipes[0]=%d, pipes[1]=%d", pipes[0], pipes[1]);
+
+        pid_t pid = fork();
+        if (pid == -1) {
+            PROC_LOG("错误：fork() 失败，errno: %d", errno);
+            return -2;
+        }
+
         if (pid == 0) {
+            // 子进程逻辑
+            PROC_LOG("【子进程】已启动 (PID: %d)。关闭读端 pipes[0]...", getpid());
             close(pipes[1]);
             pipes[1] = 0;
+
+            PROC_LOG("【子进程】开始执行入口函数...");
             ret = (*m_func)();
-            /*
-fork() 出的子进程在执行完业务后，绝对不能 return，否则它会回到 main 函数里继续往下执行！这就是为什么截图中会出现多个混乱的 PID，父进程和子进程都在疯狂互相 fork。
-解决办法：必须使用 exit(ret); 或 _exit(ret);。
-            */
+            PROC_LOG("【子进程】入口函数执行完毕，返回值: %d，准备退出。", ret);
+
+            // ⚠️ 千万不要用 return 或 exit(0) 之外的退出方式，否则会回到 main
             exit(ret);
         }
-        // 主进程
+
+        // 主进程逻辑
         close(pipes[0]);
         pipes[0] = 0;
         m_pid = pid;
+        PROC_LOG("【父进程】成功创建子进程，子进程 PID: %d。已关闭读端 pipes[0]。", m_pid);
         return 0;
     }
 
@@ -66,61 +95,97 @@ fork() 出的子进程在执行完业务后，绝对不能 return，否则它会
      * @return 成功返回发送的字节数，失败返回 -1
      */
     int SendFD(int fd) {
-        // 1. 定义消息头结构体 msghdr
-        struct msghdr msg = { 0 }; // 建议初始化为0，防止随机垃圾数据
-        // 2. 定义 I/O 向量数组 iovec，用于存放普通数据（非控制数据）
+        PROC_LOG("准备通过 Socket 发送文件描述符: %d", fd);
+
+        struct msghdr msg = { 0 };
         iovec iov[2];
 
-        // 设置第 1 段普通数据："edoyun"，长度为 7 字节
         iov[0].iov_base = (char*)"edoyun";
         iov[0].iov_len = 7;
-
-        // 设置第 2 段普通数据："jueding"，长度为 8 字节
         iov[1].iov_base = (char*)"jueding";
         iov[1].iov_len = 8;
 
-        // 将 I/O 向量挂载到消息头上
         msg.msg_iov = iov;
-        msg.msg_iovlen = 2; // I/O 向量数组的元素个数
+        msg.msg_iovlen = 2;
 
-        // 3. 分配控制消息缓冲区
-        // CMSG_LEN 宏用于计算存储一个控制消息（包含头部和数据部分）所需的总字节数
-        // 这里我们需要传递一个 int 类型的文件描述符，所以 sizeof(int)
         cmsghdr* cmsg = (cmsghdr*)calloc(1, CMSG_LEN(sizeof(int)));
-        if (cmsg == NULL) return -1;
+        if (cmsg == NULL) {
+            PROC_LOG("错误：calloc 分配控制消息内存失败！");
+            return -1;
+        }
 
-        // 4. 填充控制消息（cmsghdr）的头部信息
-        cmsg->cmsg_len = CMSG_LEN(sizeof(int)); // 控制消息的总长度
-        cmsg->cmsg_level = SOL_SOCKET;          // 级别：套接字层
-        cmsg->cmsg_type = SCM_RIGHTS;           // 类型：SCM_RIGHTS 表示传递文件描述符访问权限
+        cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+        cmsg->cmsg_level = SOL_SOCKET;
+        cmsg->cmsg_type = SCM_RIGHTS;
 
-        // 5. 将文件描述符填入控制消息的数据部分
-        // CMSG_DATA 宏用于获取控制消息中实际数据区域的指针
         *(int*)CMSG_DATA(cmsg) = fd;
 
-        // 6. 将控制消息挂载到消息头 msg 上
         msg.msg_control = cmsg;
         msg.msg_controllen = cmsg->cmsg_len;
 
-        // 7. 调用 sendmsg 发送整个消息（包含普通数据 + 控制数据）
-        // 注意：pipes[1] 必须是一个 Unix 域套接字（如 socketpair 创建的），
-        // 普通管道（pipe）是不支持传递文件描述符的。
         ssize_t ret = sendmsg(pipes[1], &msg, 0);
 
         if (ret == -1) {
+            PROC_LOG("错误：sendmsg 发送 fd 失败，errno: %d", errno);
             free(cmsg);
             return -2;
         }
+
+        PROC_LOG("发送文件描述符成功！发送字节数: %zd", ret);
         free(cmsg);
         return 0;
     }
 
-    int RecvFD(int& fd) {
-        msghdr msg = { 0 }; // 建议初始化，防止野指针
-        iovec iov[2];
-        char buf[][10] = { "", "" }; // 准备两块 10 字节的缓冲区，用来接收普通数据
+    int SendSocket(int fd, const sockaddr_in* addin) {
+        PROC_LOG("准备通过 Socket 发送文件描述符: %d", fd);
 
-        // 1. 挂载普通数据缓冲区
+        struct msghdr msg = { 0 };
+        iovec iov[2];
+
+        iov[0].iov_base = (void*)addin;
+        iov[0].iov_len = sizeof(addin);
+        iov[1].iov_base = (char*)"jueding";
+        iov[1].iov_len = 8;
+
+        msg.msg_iov = iov;
+        msg.msg_iovlen = 2;
+
+        cmsghdr* cmsg = (cmsghdr*)calloc(1, CMSG_LEN(sizeof(int)));
+        if (cmsg == NULL) {
+            PROC_LOG("错误：calloc 分配控制消息内存失败！");
+            return -1;
+        }
+
+        cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+        cmsg->cmsg_level = SOL_SOCKET;
+        cmsg->cmsg_type = SCM_RIGHTS;
+
+        *(int*)CMSG_DATA(cmsg) = fd;
+
+        msg.msg_control = cmsg;
+        msg.msg_controllen = cmsg->cmsg_len;
+
+        ssize_t ret = sendmsg(pipes[1], &msg, 0);
+
+        if (ret == -1) {
+            PROC_LOG("错误：sendmsg 发送 fd 失败，errno: %d", errno);
+            free(cmsg);
+            return -2;
+        }
+
+        PROC_LOG("发送文件描述符成功！发送字节数: %zd", ret);
+        free(cmsg);
+        return 0;
+    }
+
+
+    int RecvFD(int& fd) {
+        PROC_LOG("准备接收文件描述符...");
+
+        msghdr msg = { 0 };
+        iovec iov[2];
+        char buf[][10] = { "", "" };
+
         iov[0].iov_base = buf[0];
         iov[0].iov_len = sizeof(buf[0]);
         iov[1].iov_base = buf[1];
@@ -128,73 +193,153 @@ fork() 出的子进程在执行完业务后，绝对不能 return，否则它会
         msg.msg_iov = iov;
         msg.msg_iovlen = 2;
 
-        // 2. 准备控制消息（Control Message）的缓冲区
         cmsghdr* cmsg = (cmsghdr*)calloc(1, CMSG_LEN(sizeof(int)));
-        cmsg->cmsg_len = CMSG_LEN(sizeof(int)); // 长度
-        cmsg->cmsg_level = SOL_SOCKET;          // 级别：套接字
-        cmsg->cmsg_type = SCM_RIGHTS;           // 类型：传递权限（文件描述符）
+        if (cmsg == NULL) {
+            PROC_LOG("错误：calloc 分配控制消息内存失败！");
+            return -1;
+        }
+        cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+        cmsg->cmsg_level = SOL_SOCKET;
+        cmsg->cmsg_type = SCM_RIGHTS;
 
-        // 3. 将控制消息挂载到 msg 结构体上
         msg.msg_control = cmsg;
         msg.msg_controllen = CMSG_LEN(sizeof(int));
 
-        // 4. 阻塞等待接收数据（红色笔迹重点标记的地方）
-        // pipes[0] 是 Unix 域套接字的读端
+        // 阻塞等待接收数据
         ssize_t ret = recvmsg(pipes[0], &msg, 0);
         if (ret == -1) {
+            PROC_LOG("错误：recvmsg 接收 fd 失败，errno: %d", errno);
             free(cmsg);
-            return -2;
+            fd = -1;
+            return -3;
         }
-        // ---------------------------------------------------------
-        // 到这里，发送端的 fd 已经被内核放到了 cmsg 的数据区里。
-        // 你必须把它提取出来才能用：
-        int recv_fd = *(int*)CMSG_DATA(cmsg);
-        fd = recv_fd;
-        // ---------------------------------------------------------
 
-        // 使用完后，记得释放内存
+        // 提取 fd， CMSG_DATA 无法处理传过来的是-1
+        cmsghdr* hdr = CMSG_FIRSTHDR(&msg);
+        if (hdr == NULL || hdr->cmsg_level != SOL_SOCKET ||
+            hdr->cmsg_type != SCM_RIGHTS ||
+            msg.msg_controllen < CMSG_LEN(sizeof(int))) {
+            free(cmsg);
+            fd = -1;
+            return -4;               // 普通消息，没有 fd
+        }
+        fd = *(int*)CMSG_DATA(hdr);
+
+        PROC_LOG("接收文件描述符成功！提取到的 fd: %d, 接收数据字节数: %zd", fd, ret);
+
         free(cmsg);
-
-        return 0; // 实际应该返回 recv_fd
-
+        return 0;
     }
 
+    int RecvSocket(int& fd, sockaddr_in* addin) {
+        PROC_LOG("准备接收文件描述符...");
+
+        msghdr msg = { 0 };
+        iovec iov[2];
+        char buf[][10] = { "", "" };
+
+        iov[0].iov_base = addin;
+        iov[0].iov_len = sizeof(sockaddr_in);
+        iov[1].iov_base = buf[1];
+        iov[1].iov_len = sizeof(buf[1]);
+        msg.msg_iov = iov;
+        msg.msg_iovlen = 2;
+
+        cmsghdr* cmsg = (cmsghdr*)calloc(1, CMSG_LEN(sizeof(int)));
+        if (cmsg == NULL) {
+            PROC_LOG("错误：calloc 分配控制消息内存失败！");
+            return -1;
+        }
+        cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+        cmsg->cmsg_level = SOL_SOCKET;
+        cmsg->cmsg_type = SCM_RIGHTS;
+
+        msg.msg_control = cmsg;
+        msg.msg_controllen = CMSG_LEN(sizeof(int));
+
+        // 阻塞等待接收数据
+        ssize_t ret = recvmsg(pipes[0], &msg, 0);
+        if (ret == -1) {
+            PROC_LOG("错误：recvmsg 接收 fd 失败，errno: %d", errno);
+            free(cmsg);
+            fd = -1;
+            return -3;
+        }
+
+        // 提取 fd， CMSG_DATA 无法处理传过来的是-1
+        cmsghdr* hdr = CMSG_FIRSTHDR(&msg);
+        if (hdr == NULL || hdr->cmsg_level != SOL_SOCKET ||
+            hdr->cmsg_type != SCM_RIGHTS ||
+            msg.msg_controllen < CMSG_LEN(sizeof(int))) {
+            free(cmsg);
+            fd = -1;
+            return -4;               // 普通消息，没有 fd
+        }
+        fd = *(int*)CMSG_DATA(hdr);
+
+        PROC_LOG("接收文件描述符成功！提取到的 fd: %d, 接收数据字节数: %zd", fd, ret);
+
+        free(cmsg);
+        return 0;
+    }
+
+
     static int SwitchDeamon() {
-        // 1. fork 并让父进程退出，脱离终端控制
+        PROC_LOG("【守护进程】准备将当前进程转入后台 (Daemon)...");
+
+        // 1. fork 并让父进程退出
         pid_t pid = fork();
-        if (pid < 0) return -1;
-        if (pid > 0) exit(0); // 父进程直接退出
+        if (pid < 0) {
+            PROC_LOG("【守护进程】错误：第一次 fork 失败！errno: %d", errno);
+            return -1;
+        }
+        if (pid > 0) {
+            PROC_LOG("【守护进程】父进程 (PID: %d) 准备退出，交由子进程 (PID: %d) 继续。", getpid(), pid);
+            exit(0);
+        }
 
-        // 2. 创建新会话，成为会话组长，彻底脱离控制终端
-        if (setsid() < 0) return -1;
+        // 2. 创建新会话
+        if (setsid() < 0) {
+            PROC_LOG("【守护进程】错误：setsid 失败！errno: %d", errno);
+            return -1;
+        }
+        PROC_LOG("【守护进程】setsid 成功，已成为会话组长。");
 
-        // 3. 再次 fork，防止进程重新获得控制终端 (System V 标准要求)
+        // 3. 再次 fork，防止重新获得控制终端
         pid = fork();
-        if (pid < 0) return -1;
-        if (pid > 0) exit(0); // 第一个子进程退出
+        if (pid < 0) {
+            PROC_LOG("【守护进程】错误：第二次 fork 失败！errno: %d", errno);
+            return -1;
+        }
+        if (pid > 0) {
+            PROC_LOG("【守护进程】第一个子进程 (PID: %d) 退出，交由孙进程 (PID: %d) 继续。", getpid(), pid);
+            exit(0);
+        }
 
-        // 4. 改变当前工作目录，防止占用运行目录导致无法卸载
-        // 这里如果没有特殊需求，可以改为你项目的绝对路径，或者保留 chdir("/")
+        // 4. 改变当前工作目录
         // chdir("/"); 
 
         // 5. 重置文件权限掩码
         umask(0);
 
-        // 6. 处理子进程退出信号，防止僵尸进程
+        // 6. 处理信号
         signal(SIGCHLD, SIG_IGN);
-
-        // 忽略挂起信号
         signal(SIGHUP, SIG_IGN);
 
-        // 7. 核心：重定向标准输入输出到 /dev/null
-        // 绝对不要直接 close(1)，而是用 dup2 重定向
+        // 7. 重定向标准输入输出
         int fd = open("/dev/null", O_RDWR);
         if (fd != -1) {
-            dup2(fd, STDIN_FILENO);  // 重定向 0
-            dup2(fd, STDOUT_FILENO); // 重定向 1
-            dup2(fd, STDERR_FILENO); // 重定向 2
+            // ⚠️【极度重要警告】⚠️
+            // dup2 之后，标准输出就变成 /dev/null 了！
+            // 下面这行打印你【绝对】看不到（因为它执行完后，printf 就被重定向到黑洞了）。
+            // 如果想在守护进程中看日志，必须用文件 I/O (fopen, fwrite) 自己写日志文件。
+            PROC_LOG("【守护进程】正在重定向标准输入/输出到 /dev/null。之后的控制台打印将失效！");
+
+            dup2(fd, STDIN_FILENO);
+            dup2(fd, STDOUT_FILENO);
+            dup2(fd, STDERR_FILENO);
             if (fd > STDERR_FILENO) {
-                close(fd); // 如果 fd 不是 0,1,2，则关闭多余的
+                close(fd);
             }
         }
 
@@ -204,5 +349,5 @@ fork() 出的子进程在执行完业务后，绝对不能 return，否则它会
 private:
     pid_t m_pid;
     CFunctionBase* m_func;
-    int pipes[2]; // 通信管道
+    int pipes[2];
 };

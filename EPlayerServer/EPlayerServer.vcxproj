@@ -76,7 +76,10 @@
   <PropertyGroup Label="UserMacros" />
   <ItemGroup>
     <ClCompile Include="CFunction.cpp" />
+    <ClCompile Include="CServer.cpp" />
     <ClCompile Include="Epoll.cpp" />
+    <ClCompile Include="HttpParser.cpp" />
+    <ClCompile Include="http_parser.c" />
     <ClCompile Include="LogServer.cpp" />
     <ClCompile Include="main.cpp" />
     <ClCompile Include="Sokcet.cpp" />
@@ -84,11 +87,16 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="CFunction.h" />
+    <ClInclude Include="CServer.h" />
+    <ClInclude Include="EdoyunPlayerServer.h" />
     <ClInclude Include="Epoll.h" />
+    <ClInclude Include="HttpParser.h" />
+    <ClInclude Include="http_parser.h" />
     <ClInclude Include="LogServer.h" />
     <ClInclude Include="Process.h" />
     <ClInclude Include="Sokcet.h" />
     <ClInclude Include="Thread.h" />
+    <ClInclude Include="ThreadPool.h" />
   </ItemGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <Link>
