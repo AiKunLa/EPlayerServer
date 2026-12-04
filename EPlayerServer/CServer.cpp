@@ -7,6 +7,10 @@ CServer::CServer()
     m_business = NULL;
 }
 
+CServer::~CServer()
+{
+}
+
 int CServer::Init(CBusiness* business, const Buffer& ip, short port)
 {
     int ret = 0;

@@ -19,12 +19,14 @@ public:
 		m_mapClients.clear();
 	}
 	virtual int BusinessProcess(CProcess* proc) {
-		using namespace std::placeholders;
+		//using namespace std::placeholders;
 		int ret = 0;
 
 		// 设置占位符
-		ret = setConnectedCallback(&CEdoyunPlayerServer::Connected, this,_1);
-		ret = setRecvCallback(&CEdoyunPlayerServer::Recved, this, _1, _2);
+		//ret = setConnectedCallback(&CEdoyunPlayerServer::Connected, this,_1);
+		//ret = setRecvCallback(&CEdoyunPlayerServer::Recved, this, _1, _2);
+		ret = setConnectedCallback(&CEdoyunPlayerServer::Connected, this);
+		ret = setRecvCallback(&CEdoyunPlayerServer::Recved, this);
 
 		ret = m_epoll.Create(m_count);
 		if (ret != 0)return -1;

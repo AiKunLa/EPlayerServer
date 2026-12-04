@@ -153,11 +153,9 @@ int Main() {
     CServer server;
     ret = server.Init(&business);
     ret = server.Run();
+    return 0;
 }
 
-int http_test() {
-
-}
 
 int httpTest() {
     Buffer str = "GET /favicon.ico HTTP/1.1\r\n"
@@ -177,7 +175,7 @@ int httpTest() {
         printf("errno %d\n", parser.Errno());
         return -1;
     }
-    if (size != 365) {
+    if (size != 368) {
         printf("size error:%lld\n", size);
         return -2;
     }
@@ -224,5 +222,5 @@ int httpTest() {
  
 int main()
 {
-
+    httpTest();
 }

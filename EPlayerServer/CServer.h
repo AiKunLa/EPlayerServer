@@ -13,14 +13,25 @@ public:
 	std::function<int(CSocketBase*)> m_binder;
 
 	CConnectCallbackFunction(_FUNCTION_ func, _ARGS_... args) {
-		m_binder = std::bind(func, args...);
+		// 1. 先用 bind 将用户传入的前置参数（如 this 指针）绑定好
+		auto bound_func = std::bind(func, args...);
+
+		// 2. 使用 Lambda 捕获这个已绑定的函数对象
+		// 将 (CSocketBase*, const Buffer&) 完美转发给 bound_func
+		m_binder = [bound_func](CSocketBase* pClient) -> int {
+			return bound_func(pClient);
+			};
+
 	}
 
 	virtual ~CConnectCallbackFunction() {}
 
 	// 绑定之后还可以继续传递参数
 	virtual int operator()(CSocketBase* pClient) {
-		return m_binder(pClient);
+		if (m_binder) {
+			return m_binder(pClient);
+		}
+		return -1;
 	}
 };
 
@@ -32,14 +43,24 @@ public:
 	std::function<int(CSocketBase*, const Buffer&)> m_binder;
 
 	CRecvCallbackFunction(_FUNCTION_ func, _ARGS_... args) {
-		m_binder = std::bind(func, args...);
+		// 1. 先用 bind 将用户传入的前置参数（如 this 指针）绑定好
+		auto bound_func = std::bind(func, args...);
+
+		// 2. 使用 Lambda 捕获这个已绑定的函数对象
+		// 将 (CSocketBase*, const Buffer&) 完美转发给 bound_func
+		m_binder = [bound_func](CSocketBase* pClient, const Buffer& buf) -> int {
+			return bound_func(pClient, buf);
+			};
 	}
 
 	virtual ~CRecvCallbackFunction() {}
 
 	// 绑定之后还可以继续传递参数
 	virtual int operator()(CSocketBase* pClient, const Buffer& buff) {
-		return m_binder(pClient, buff);
+		if (m_binder) {
+			return m_binder(pClient, buff);
+		}
+		return -1;
 	}
 };
 
